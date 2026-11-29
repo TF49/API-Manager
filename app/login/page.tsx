@@ -37,6 +37,7 @@ function LoginForm() {
   const nextPath = safeNext(searchParams.get('next'));
   const [username, setUsername] = useState('');
   const [password, setPassword] = useState('');
+  const [rememberMe, setRememberMe] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [submitting, setSubmitting] = useState(false);
   const [lockSeconds, setLockSeconds] = useState(0);
@@ -75,7 +76,7 @@ function LoginForm() {
       const res = await fetch('/api/auth/login', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ username: username.trim(), password }),
+        body: JSON.stringify({ username: username.trim(), password, rememberMe }),
         cache: 'no-store',
       });
       const json = await res.json().catch(() => ({}));
@@ -139,6 +140,30 @@ function LoginForm() {
             disabled={submitting}
           />
         </div>
+      </label>
+
+      <label
+        title="30 天内免登录（7 天未使用会自动退出）。请勿在公共电脑上勾选"
+        style={{
+          display: 'flex',
+          alignItems: 'center',
+          gap: 8,
+          fontSize: 13,
+          color: 'var(--muted)',
+          cursor: submitting ? 'not-allowed' : 'pointer',
+          userSelect: 'none',
+          width: 'fit-content',
+        }}
+      >
+        <input
+          type="checkbox"
+          name="rememberMe"
+          checked={rememberMe}
+          onChange={(e) => setRememberMe(e.target.checked)}
+          disabled={submitting}
+          style={{ width: 15, height: 15, margin: 0, accentColor: 'var(--primary)', cursor: 'inherit' }}
+        />
+        记住我（30 天内免登录）
       </label>
 
       <div

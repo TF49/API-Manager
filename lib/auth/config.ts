@@ -5,9 +5,30 @@
 
 export const IS_PROD = process.env.NODE_ENV === 'production';
 
-/** Session lifetime: expires after 30 min of inactivity, or 12 h after login, whichever comes first. */
-export const SESSION_IDLE_MS = 30 * 60 * 1000;
-export const SESSION_ABSOLUTE_MS = 12 * 60 * 60 * 1000;
+export interface SessionPolicy {
+  /** Session dies after this long without a request. */
+  idleMs: number;
+  /** Session dies this long after login, no matter what. */
+  absoluteMs: number;
+}
+
+/**
+ * Session lifetime, chosen per login by the "remember me" checkbox. Whichever limit hits first wins.
+ * - standard: 30 min idle / 12 h absolute, browser-session cookie (gone when the browser closes).
+ * - remember: 7 days idle / 30 days absolute, persistent cookie.
+ */
+export const STANDARD_SESSION: SessionPolicy = {
+  idleMs: 30 * 60 * 1000,
+  absoluteMs: 12 * 60 * 60 * 1000,
+};
+export const REMEMBER_SESSION: SessionPolicy = {
+  idleMs: 7 * 24 * 60 * 60 * 1000,
+  absoluteMs: 30 * 24 * 60 * 60 * 1000,
+};
+
+export function sessionPolicy(rememberMe: boolean): SessionPolicy {
+  return rememberMe ? REMEMBER_SESSION : STANDARD_SESSION;
+}
 /** Only write last_seen_at back to the DB at most once per minute per session. */
 export const SESSION_TOUCH_INTERVAL_MS = 60 * 1000;
 /** Oldest sessions beyond this count are evicted on login. */

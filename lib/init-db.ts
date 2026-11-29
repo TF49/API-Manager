@@ -210,6 +210,7 @@ async function initDB() {
       created_at BIGINT NOT NULL,
       last_seen_at BIGINT NOT NULL,
       expires_at BIGINT NOT NULL COMMENT '绝对过期时间',
+      remember_me TINYINT(1) NOT NULL DEFAULT 0 COMMENT '登录时是否勾选记住我,决定空闲超时',
       ip VARCHAR(64) DEFAULT NULL,
       user_agent VARCHAR(255) DEFAULT NULL,
       KEY idx_user (user_id, created_at),
@@ -217,6 +218,8 @@ async function initDB() {
       FOREIGN KEY (user_id) REFERENCES admin_users(id) ON DELETE CASCADE
     ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4
   `);
+
+  await ensureColumn(conn, dbName, 'admin_sessions', 'remember_me', "TINYINT(1) NOT NULL DEFAULT 0 COMMENT '登录时是否勾选记住我,决定空闲超时' AFTER expires_at");
 
   await conn.query(`
     CREATE TABLE IF NOT EXISTS auth_rate_limits (

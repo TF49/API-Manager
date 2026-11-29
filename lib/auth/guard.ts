@@ -1,5 +1,5 @@
 import { NextRequest, NextResponse } from 'next/server';
-import { IS_PROD, SESSION_ABSOLUTE_MS, SESSION_COOKIE_NAME } from './config';
+import { IS_PROD, REMEMBER_SESSION, SESSION_COOKIE_NAME } from './config';
 import { isSafeMethod, isSameOriginRequest } from './request-checks';
 import { validateSessionToken, type SessionInfo } from './session';
 
@@ -14,7 +14,11 @@ export function jsonError(status: number, error: string, headers?: HeadersInit):
   return res;
 }
 
-export function setSessionCookie(res: NextResponse, token: string): void {
+/**
+ * "Remember me" sessions get a persistent cookie; the others get a browser-session cookie
+ * (no Max-Age), so closing the browser logs out. The server-side limits apply either way.
+ */
+export function setSessionCookie(res: NextResponse, token: string, rememberMe: boolean): void {
   res.cookies.set({
     name: SESSION_COOKIE_NAME,
     value: token,
@@ -22,7 +26,7 @@ export function setSessionCookie(res: NextResponse, token: string): void {
     secure: IS_PROD,
     sameSite: 'strict',
     path: '/',
-    maxAge: Math.floor(SESSION_ABSOLUTE_MS / 1000),
+    ...(rememberMe ? { maxAge: Math.floor(REMEMBER_SESSION.absoluteMs / 1000) } : {}),
   });
 }
 

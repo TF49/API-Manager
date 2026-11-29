@@ -3,9 +3,10 @@ import type { RowDataPacket } from 'mysql2/promise';
 import pool from '@/lib/db';
 import {
   MAX_SESSIONS_PER_USER,
-  SESSION_ABSOLUTE_MS,
-  SESSION_IDLE_MS,
+  REMEMBER_SESSION,
   SESSION_TOUCH_INTERVAL_MS,
+  sessionPolicy,
+  STANDARD_SESSION,
 } from './config';
 
 /**
@@ -23,6 +24,7 @@ export interface SessionInfo {
   username: string;
   createdAt: number;
   expiresAt: number;
+  rememberMe: boolean;
 }
 
 interface SessionRow extends RowDataPacket {
@@ -31,6 +33,7 @@ interface SessionRow extends RowDataPacket {
   created_at: number | string;
   last_seen_at: number | string;
   expires_at: number | string;
+  remember_me: number;
   username: string;
   is_active: number;
   password_changed_at: number | string;
@@ -46,15 +49,25 @@ export async function createSession(
   userId: number,
   ip: string,
   userAgent: string | null,
+  rememberMe: boolean,
   now = Date.now()
 ): Promise<{ token: string; expiresAt: number }> {
   const token = randomBytes(32).toString('base64url');
-  const expiresAt = now + SESSION_ABSOLUTE_MS;
+  const expiresAt = now + sessionPolicy(rememberMe).absoluteMs;
 
   await pool.query(
-    `INSERT INTO admin_sessions (token_hash, user_id, created_at, last_seen_at, expires_at, ip, user_agent)
-     VALUES (?, ?, ?, ?, ?, ?, ?)`,
-    [hashToken(token), userId, now, now, expiresAt, ip.slice(0, 64), userAgent ? userAgent.slice(0, 255) : null]
+    `INSERT INTO admin_sessions (token_hash, user_id, created_at, last_seen_at, expires_at, remember_me, ip, user_agent)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+    [
+      hashToken(token),
+      userId,
+      now,
+      now,
+      expiresAt,
+      rememberMe ? 1 : 0,
+      ip.slice(0, 64),
+      userAgent ? userAgent.slice(0, 255) : null,
+    ]
   );
 
   // Keep only the newest N sessions for this user.
@@ -74,12 +87,19 @@ export async function createSession(
 
 /** Pure validity rule, exported for tests. */
 export function isSessionValid(
-  s: { createdAt: number; lastSeenAt: number; expiresAt: number; isActive: boolean; passwordChangedAt: number },
+  s: {
+    createdAt: number;
+    lastSeenAt: number;
+    expiresAt: number;
+    rememberMe: boolean;
+    isActive: boolean;
+    passwordChangedAt: number;
+  },
   now: number
 ): boolean {
   if (!s.isActive) return false;
   if (now >= s.expiresAt) return false;
-  if (now - s.lastSeenAt >= SESSION_IDLE_MS) return false;
+  if (now - s.lastSeenAt >= sessionPolicy(s.rememberMe).idleMs) return false;
   // Sessions created before the last password change are dead.
   if (s.passwordChangedAt > s.createdAt) return false;
   return true;
@@ -94,7 +114,7 @@ export async function validateSessionToken(token: string | undefined | null, now
   const id = hashToken(token);
 
   const [rows] = await pool.query<SessionRow[]>(
-    `SELECT s.token_hash, s.user_id, s.created_at, s.last_seen_at, s.expires_at,
+    `SELECT s.token_hash, s.user_id, s.created_at, s.last_seen_at, s.expires_at, s.remember_me,
             u.username, u.is_active, u.password_changed_at
        FROM admin_sessions s
        JOIN admin_users u ON u.id = s.user_id
@@ -108,12 +128,14 @@ export async function validateSessionToken(token: string | undefined | null, now
   const createdAt = Number(row.created_at);
   const lastSeenAt = Number(row.last_seen_at);
   const expiresAt = Number(row.expires_at);
+  const rememberMe = Boolean(row.remember_me);
 
   const valid = isSessionValid(
     {
       createdAt,
       lastSeenAt,
       expiresAt,
+      rememberMe,
       isActive: Boolean(row.is_active),
       passwordChangedAt: Number(row.password_changed_at),
     },
@@ -129,7 +151,7 @@ export async function validateSessionToken(token: string | undefined | null, now
     await pool.query('UPDATE admin_sessions SET last_seen_at = ? WHERE token_hash = ?', [now, id]);
   }
 
-  return { id, userId: row.user_id, username: row.username, createdAt, expiresAt };
+  return { id, userId: row.user_id, username: row.username, createdAt, expiresAt, rememberMe };
 }
 
 export async function revokeSessionByToken(token: string | undefined | null): Promise<void> {
@@ -146,5 +168,11 @@ export async function revokeAllSessionsForUser(userId: number): Promise<number> 
 
 /** Housekeeping: drop sessions that can no longer be valid. */
 export async function pruneSessions(now = Date.now()): Promise<void> {
-  await pool.query('DELETE FROM admin_sessions WHERE expires_at <= ? OR last_seen_at <= ?', [now, now - SESSION_IDLE_MS]);
+  await pool.query(
+    `DELETE FROM admin_sessions
+      WHERE expires_at <= ?
+         OR (remember_me = 0 AND last_seen_at <= ?)
+         OR (remember_me = 1 AND last_seen_at <= ?)`,
+    [now, now - STANDARD_SESSION.idleMs, now - REMEMBER_SESSION.idleMs]
+  );
 }

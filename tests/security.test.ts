@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 import { allowedPrivateHosts, buildAllowedCidrs, isPublicIp } from '@/lib/net/ip-policy';
 import { parseUpstreamUrl, UnsafeUrlError } from '@/lib/net/safe-fetch';
 import { isSessionValid } from '@/lib/auth/session';
+import { REMEMBER_SESSION, STANDARD_SESSION } from '@/lib/auth/config';
 import { passwordPolicyError } from '@/lib/auth/password';
 
 describe('isPublicIp', () => {
@@ -81,13 +82,29 @@ describe('buildAllowedCidrs', () => {
 });
 
 describe('isSessionValid', () => {
-  const base = { createdAt: 1000, lastSeenAt: 1000, expiresAt: 1000 + 12 * 3600_000, isActive: true, passwordChangedAt: 500 };
+  const base = {
+    createdAt: 1000,
+    lastSeenAt: 1000,
+    expiresAt: 1000 + STANDARD_SESSION.absoluteMs,
+    rememberMe: false,
+    isActive: true,
+    passwordChangedAt: 500,
+  };
+  const remembered = { ...base, expiresAt: 1000 + REMEMBER_SESSION.absoluteMs, rememberMe: true };
 
   it('valid inside idle and absolute limits', () => {
-    expect(isSessionValid(base, 1000 + 29 * 60_000)).toBe(true);
+    expect(isSessionValid(base, 1000 + STANDARD_SESSION.idleMs - 60_000)).toBe(true);
   });
-  it('expires after 30 minutes idle', () => {
-    expect(isSessionValid(base, 1000 + 30 * 60_000)).toBe(false);
+  it('expires once the idle limit is reached', () => {
+    expect(isSessionValid(base, 1000 + STANDARD_SESSION.idleMs)).toBe(false);
+  });
+  it('remember-me sessions use the longer idle limit', () => {
+    expect(isSessionValid(remembered, 1000 + STANDARD_SESSION.idleMs)).toBe(true);
+    expect(isSessionValid(remembered, 1000 + REMEMBER_SESSION.idleMs - 60_000)).toBe(true);
+    expect(isSessionValid(remembered, 1000 + REMEMBER_SESSION.idleMs)).toBe(false);
+  });
+  it('remember-me sessions still hit their absolute limit', () => {
+    expect(isSessionValid({ ...remembered, lastSeenAt: remembered.expiresAt - 1000 }, remembered.expiresAt)).toBe(false);
   });
   it('expires at the absolute limit even if active', () => {
     expect(isSessionValid({ ...base, lastSeenAt: base.expiresAt - 1000 }, base.expiresAt)).toBe(false);

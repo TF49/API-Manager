@@ -38,7 +38,7 @@ async function readLimitedText(req: NextRequest, limit: number): Promise<string 
   return Buffer.concat(chunks).toString('utf8');
 }
 
-function parseCredentials(text: string): { username: string; password: string } | null {
+function parseCredentials(text: string): { username: string; password: string; rememberMe: boolean } | null {
   let body: unknown;
   try {
     body = JSON.parse(text);
@@ -46,12 +46,13 @@ function parseCredentials(text: string): { username: string; password: string } 
     return null;
   }
   if (!body || typeof body !== 'object') return null;
-  const { username, password } = body as Record<string, unknown>;
+  const { username, password, rememberMe } = body as Record<string, unknown>;
   if (typeof username !== 'string' || typeof password !== 'string') return null;
+  if (rememberMe !== undefined && typeof rememberMe !== 'boolean') return null;
   const u = username.trim();
   if (!USERNAME_PATTERN.test(u)) return null;
   if (password.length === 0 || password.length > PASSWORD_MAX_LENGTH) return null;
-  return { username: u, password };
+  return { username: u, password, rememberMe: rememberMe === true };
 }
 
 // POST /api/auth/login
@@ -101,15 +102,22 @@ export async function POST(req: NextRequest) {
     }
 
     await clearBuckets(bucketKeys);
-    const { token } = await createSession(user.id, ip, userAgent);
+    const { token } = await createSession(user.id, ip, userAgent, creds.rememberMe);
     await recordLogin(user.id, ip);
-    await audit({ event: 'login_success', userId: user.id, username: user.username, ip, userAgent });
+    await audit({
+      event: 'login_success',
+      userId: user.id,
+      username: user.username,
+      ip,
+      userAgent,
+      detail: creds.rememberMe ? 'remember_me' : null,
+    });
     // Opportunistic housekeeping; never blocks or fails the login.
     void Promise.all([pruneSessions(), pruneBuckets()]).catch(() => {});
 
     const res = NextResponse.json({ success: true, data: { username: user.username } });
     res.headers.set('Cache-Control', 'no-store');
-    setSessionCookie(res, token);
+    setSessionCookie(res, token, creds.rememberMe);
     return res;
   } catch (err) {
     if (err instanceof PasswordCheckBusyError) {
