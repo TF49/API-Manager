@@ -136,6 +136,14 @@ describe('parseSub2apiSettings', () => {
     expect(s).toMatchObject({ modelPlazaEnabled: true, modelPlazaRequireAuth: true, captcha: '腾讯云验证码' });
   });
 
+  it('detects geetest captcha', () => {
+    const s = parseSub2apiSettings({
+      code: 0,
+      data: { registration_enabled: true, model_plaza_enabled: false, turnstile_enabled: false, tencent_captcha_enabled: false, aliyun_captcha_enabled: false, geetest_captcha_enabled: true },
+    });
+    expect(s).toMatchObject({ captcha: '极验验证码' });
+  });
+
   it('rejects non-sub2api responses', () => {
     expect(parseSub2apiSettings({ success: true, data: { registration_enabled: true } })).toBeNull();
     expect(parseSub2apiSettings({ code: 1, data: { registration_enabled: true } })).toBeNull();

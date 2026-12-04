@@ -254,6 +254,7 @@ export function parseSub2apiSettings(json: unknown): Sub2apiSettings | null {
     ['turnstile_enabled', 'Cloudflare Turnstile'],
     ['tencent_captcha_enabled', '腾讯云验证码'],
     ['aliyun_captcha_enabled', '阿里云验证码'],
+    ['geetest_captcha_enabled', '极验验证码'],
   ];
   const captcha = captchas.find(([key]) => d[key] === true)?.[1] ?? null;
 
