@@ -16,12 +16,16 @@ import {
   ChevronDown,
   ChevronUp,
   Info,
+  Download,
 } from 'lucide-react';
 import BlurText from '@/components/reactbits/BlurText';
 import ChangeItem, { type Change } from '@/components/ChangeItem';
 import { useToast } from '@/components/ToastProvider';
 import { describeRun, syncAllAndWait, type RefreshStatus } from '@/components/sync-all';
 import { CATEGORIES, type Category } from '@/lib/model-category';
+import { filterByRatioMax, parseRatioMax } from '@/lib/ratio-filter';
+import { buildExportFilename, buildExportTable } from '@/lib/compare-export';
+import { downloadXlsx } from '@/components/export-xlsx';
 import {
   CATEGORY_COLORS,
   DAY_MS,
@@ -97,6 +101,7 @@ function BasePriceBadge({ change, billing }: { change: Row['base_price_change'];
 
 const POLL_MS = 30_000;
 const QUICK_MODELS = 10;
+const RATIO_PRESETS = [0.1, 0.2, 0.5];
 const COLLAPSED_MODELS = 6;
 const mono = 'var(--font-geist-mono), monospace';
 
@@ -203,18 +208,26 @@ function CompareContent() {
   const [refreshing, setRefreshing] = useState(false);
   const [modelSearch, setModelSearch] = useState('');
   const [rowFilter, setRowFilter] = useState('');
+  const [ratioInput, setRatioInput] = useState(searchParams.get('rmax') ?? '');
+  const [exporting, setExporting] = useState(false);
+  /** 倍率上限：输入框为空或不是合法数字时为 null，表示不筛选 */
+  const ratioMax = parseRatioMax(ratioInput);
   const [showAllChanges, setShowAllChanges] = useState(false);
   const reqId = useRef(0);
   /** 本页已经看到的最新一条变动，轮询到更新的变动时弹出提示 */
   const seenTopId = useRef<number | null>(null);
 
   const setQuery = useCallback(
-    (next: { c?: string; m?: string | null }) => {
+    (next: { c?: string; m?: string | null; r?: string | null }) => {
       const p = new URLSearchParams(searchParams.toString());
       if (next.c !== undefined) p.set('c', next.c);
       if (next.m !== undefined) {
         if (next.m) p.set('m', next.m);
         else p.delete('m');
+      }
+      if (next.r !== undefined) {
+        if (next.r) p.set('rmax', next.r);
+        else p.delete('rmax');
       }
       router.replace(`${pathname}?${p.toString()}`, { scroll: false });
     },
@@ -270,6 +283,11 @@ function CompareContent() {
     return () => clearInterval(timer);
   }, [load]);
 
+  function applyRatio(v: string) {
+    setRatioInput(v);
+    setQuery({ r: parseRatioMax(v) === null ? null : v.trim() });
+  }
+
   async function refreshAll() {
     setRefreshing(true);
     try {
@@ -286,7 +304,7 @@ function CompareContent() {
 
   const rows = useMemo(() => {
     const kw = rowFilter.trim().toLowerCase();
-    const list = data?.rows ?? [];
+    const list = filterByRatioMax(data?.rows ?? [], ratioMax);
     if (!kw) return list;
     return list.filter(
       (r) =>
@@ -294,7 +312,7 @@ function CompareContent() {
         r.group_name.toLowerCase().includes(kw) ||
         (r.description || '').toLowerCase().includes(kw)
     );
-  }, [data, rowFilter]);
+  }, [data, rowFilter, ratioMax]);
 
   const modelOptions = useMemo(() => data?.models ?? [], [data]);
   const searchedModels = useMemo(() => {
@@ -309,6 +327,26 @@ function CompareContent() {
   const sched = data?.scheduler;
 
   const visibleChanges = showAllChanges ? changes : changes.slice(0, 8);
+
+  /** 导出当前页面筛选后的结果（类别、倍率上限、搜索词都已生效） */
+  async function exportExcel() {
+    if (!rows.length || exporting) return;
+    setExporting(true);
+    try {
+      const table = buildExportTable(rows, modelView);
+      const d = new Date();
+      const p = (n: number) => String(n).padStart(2, '0');
+      const date = `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())}`;
+      const label = CATEGORIES.find((c) => c.key === category)?.label ?? category;
+      const filename = buildExportFilename({ categoryLabel: label, ratioMax, model: data?.model, date });
+      await downloadXlsx(table, filename, label);
+      toast(`已导出 ${rows.length} 条：${filename}`, 'success');
+    } catch (err) {
+      toast(err instanceof Error ? `导出失败：${err.message}` : '导出失败', 'error');
+    } finally {
+      setExporting(false);
+    }
+  }
 
   return (
     <div>
@@ -428,6 +466,102 @@ function CompareContent() {
             </button>
           );
         })}
+      </div>
+
+      {/* Ratio filter */}
+      <div
+        style={{
+          display: 'flex',
+          gap: 10,
+          alignItems: 'center',
+          flexWrap: 'wrap',
+          padding: '10px 14px',
+          background: 'var(--card)',
+          border: '1px solid var(--border)',
+          borderRadius: 12,
+          marginBottom: 14,
+        }}
+      >
+        <span style={{ fontSize: 12, fontWeight: 600, color: 'var(--muted)' }}>倍率筛选：</span>
+        <label style={{ display: 'inline-flex', alignItems: 'center', gap: 6, fontSize: 13, color: 'var(--foreground)' }}>
+          倍率 ≤
+          <input
+            value={ratioInput}
+            onChange={(e) => applyRatio(e.target.value)}
+            inputMode="decimal"
+            placeholder="不限"
+            aria-label="倍率上限"
+            aria-invalid={ratioInput.trim() !== '' && ratioMax === null}
+            style={{
+              width: 84,
+              background: 'var(--surface-alt)',
+              border: ratioInput.trim() !== '' && ratioMax === null ? '1px solid #dc2626' : '1px solid var(--border)',
+              borderRadius: 8,
+              padding: '6px 10px',
+              fontSize: 13,
+              color: 'var(--foreground)',
+              outline: 'none',
+              fontFamily: mono,
+            }}
+          />
+        </label>
+        {RATIO_PRESETS.map((v) => {
+          const active = ratioMax === v;
+          return (
+            <button
+              key={v}
+              onClick={() => applyRatio(active ? '' : String(v))}
+              aria-pressed={active}
+              style={{
+                padding: '4px 11px',
+                fontSize: 12,
+                fontFamily: mono,
+                fontWeight: active ? 700 : 500,
+                borderRadius: 20,
+                background: active ? 'rgba(99,102,241,0.14)' : 'transparent',
+                border: active ? '1px solid rgba(99,102,241,0.45)' : '1px solid var(--border)',
+                color: active ? '#4338ca' : 'var(--muted)',
+                cursor: 'pointer',
+              }}
+            >
+              ≤{v}
+            </button>
+          );
+        })}
+        {ratioInput && (
+          <button
+            onClick={() => applyRatio('')}
+            aria-label="清除倍率筛选"
+            style={{ display: 'inline-flex', alignItems: 'center', gap: 3, padding: '4px 8px', fontSize: 12, background: 'transparent', border: 'none', color: 'var(--muted)', cursor: 'pointer' }}
+          >
+            <X size={13} />
+            清除
+          </button>
+        )}
+        {ratioInput.trim() !== '' && ratioMax === null && (
+          <span style={{ fontSize: 12, color: '#dc2626' }}>请输入不小于 0 的数字</span>
+        )}
+        <button
+          onClick={() => {
+            setModelSearch('');
+            setRatioInput('0.1');
+            setQuery({ c: 'cn', m: null, r: '0.1' });
+          }}
+          title="切到国模，并只看倍率不高于 0.1 的分组"
+          style={{
+            marginLeft: 'auto',
+            padding: '6px 12px',
+            fontSize: 12,
+            fontWeight: 600,
+            borderRadius: 8,
+            background: 'rgba(239,68,68,0.08)',
+            border: '1px solid rgba(239,68,68,0.28)',
+            color: '#b91c1c',
+            cursor: 'pointer',
+          }}
+        >
+          超低价国模（≤0.1）
+        </button>
       </div>
 
       {/* Model picker */}
@@ -655,7 +789,30 @@ function CompareContent() {
                   }}
                 />
               </div>
-              <span style={{ fontSize: 12, color: 'var(--muted)', marginLeft: 'auto' }}>
+              <button
+                onClick={exportExcel}
+                disabled={!rows.length || exporting}
+                title={rows.length ? `导出当前筛选后的 ${rows.length} 条为 Excel` : '没有可导出的数据'}
+                style={{
+                  marginLeft: 'auto',
+                  display: 'inline-flex',
+                  alignItems: 'center',
+                  gap: 5,
+                  padding: '5px 12px',
+                  fontSize: 12,
+                  fontWeight: 600,
+                  borderRadius: 8,
+                  background: 'rgba(99,102,241,0.1)',
+                  border: '1px solid rgba(99,102,241,0.35)',
+                  color: '#4338ca',
+                  cursor: !rows.length || exporting ? 'not-allowed' : 'pointer',
+                  opacity: !rows.length || exporting ? 0.5 : 1,
+                }}
+              >
+                {exporting ? <Loader2 size={13} className="animate-spin" /> : <Download size={13} />}
+                导出 Excel{rows.length ? `（${rows.length}）` : ''}
+              </button>
+              <span style={{ fontSize: 12, color: 'var(--muted)' }}>
                 {modelView ? '按实际价格（基础价 × 分组倍率）从低到高' : '按分组倍率从低到高'}
               </span>
             </div>
@@ -674,6 +831,8 @@ function CompareContent() {
                   <>
                     还没有站点。<Link href="/sites" style={{ color: '#4f46e5', fontWeight: 600 }}>去添加站点</Link>，添加后会自动获取分组和倍率。
                   </>
+                ) : ratioMax !== null && (data?.rows.length ?? 0) > 0 ? (
+                  `没有倍率不高于 ${ratioMax} 的分组${rowFilter ? '（或不符合搜索词）' : ''}`
                 ) : rowFilter ? (
                   '没有匹配的分组'
                 ) : modelView ? (
