@@ -46,6 +46,18 @@ describe('parsePricingResponse', () => {
     expect(map.has('unknown-group')).toBe(false);
   });
 
+  it('dedupes same-named models, keeping the priced one', () => {
+    const map = parsePricingResponse({
+      group_ratio: { g: 1 },
+      data: [
+        { model_name: 'm', quota_type: 0, enable_groups: ['g'] },
+        { model_name: 'm', quota_type: 0, model_ratio: 1, completion_ratio: 2, enable_groups: ['g'] },
+        { model_name: 'm', quota_type: 0, model_ratio: 5, enable_groups: ['g'] },
+      ],
+    });
+    expect(map.get('g')?.models).toEqual([{ name: 'm', billing: 'token', input: 2, output: 4, request: null }]);
+  });
+
   it('returns empty for failures and non-objects', () => {
     expect(parsePricingResponse({ success: false, message: '未登录' }).size).toBe(0);
     expect(parsePricingResponse('<html>').size).toBe(0);

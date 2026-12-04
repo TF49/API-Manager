@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { classifyGroup, classifyModel, parseCategoryList } from '@/lib/model-category';
+import { classifyGroup, classifyModel, normalizeModelKey, parseCategoryList } from '@/lib/model-category';
 
 describe('classifyModel', () => {
   it.each([
@@ -52,5 +52,18 @@ describe('parseCategoryList', () => {
     expect(parseCategoryList('')).toBeNull();
     expect(parseCategoryList('bogus')).toBeNull();
     expect(parseCategoryList(null)).toBeNull();
+  });
+});
+
+describe('normalizeModelKey', () => {
+  it.each([
+    ['DeepSeek-V3', 'deepseek-v3'],
+    ['[官方]gpt-4o', 'gpt-4o'],
+    ['google/Gemini-2.5-Pro', 'gemini-2.5-pro'],
+    ['openai/GPT-4o', 'gpt-4o'],
+    ['gpt-4o ', 'gpt-4o'],
+    ['gpt-4o-2024-08-06', 'gpt-4o-2024-08-06'],
+  ])('%s → %s', (name, key) => {
+    expect(normalizeModelKey(name)).toBe(key);
   });
 });

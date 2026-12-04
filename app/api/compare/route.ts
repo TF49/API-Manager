@@ -2,7 +2,7 @@ import { NextRequest, NextResponse } from 'next/server';
 import type { RowDataPacket } from 'mysql2/promise';
 import pool from '@/lib/db';
 import { withAuth } from '@/lib/auth/guard';
-import { isCategory } from '@/lib/model-category';
+import { isCategory, normalizeModelKey } from '@/lib/model-category';
 import { schedulerStatus } from '@/lib/price-scheduler';
 import { schemaErrorMessage } from '@/lib/site-login';
 
@@ -18,6 +18,9 @@ const MAX_MODEL_NAMES_PER_ROW = 300;
 // 分组的有效类别：手动覆盖优先，否则用自动判断
 const EFFECTIVE_CATS = "COALESCE(NULLIF(g.category_override, ''), g.categories)";
 
+// 跨站比价的模型键：优先用同步时写入的归一化 model_key，旧数据还没重新同步时临时用小写模型名
+const MODEL_KEY = 'COALESCE(m.model_key, LOWER(m.model_name))';
+
 function mul(a: number | null, b: number | null): number | null {
   return a === null || b === null ? null : Number((a * b).toPrecision(10));
 }
@@ -29,20 +32,21 @@ async function handleGET(req: NextRequest) {
     if (!isCategory(category)) {
       return NextResponse.json({ success: false, error: '类别无效' }, { status: 400 });
     }
-    const model = (searchParams.get('model') || '').trim().slice(0, 200);
+    const model = normalizeModelKey((searchParams.get('model') || '').trim().slice(0, 200));
 
     // 该类别下出现过的模型，供下拉选择；按覆盖站点数排序
     const [modelRows] = await pool.query<RowDataPacket[]>(
-      `SELECT m.model_name AS name, COUNT(*) AS group_count, COUNT(DISTINCT m.site_id) AS site_count
+      `SELECT ${MODEL_KEY} AS name, COUNT(*) AS group_count, COUNT(DISTINCT m.site_id) AS site_count
        FROM site_group_models m
-       WHERE m.category = ?
-       GROUP BY m.model_name
-       ORDER BY site_count DESC, group_count DESC, m.model_name ASC`,
-      [category]
+       JOIN site_price_groups g ON g.site_id = m.site_id AND g.group_name = m.group_name
+       WHERE m.category = ? OR FIND_IN_SET(?, g.category_override)
+       GROUP BY ${MODEL_KEY}
+       ORDER BY site_count DESC, group_count DESC, name ASC`,
+      [category, category]
     );
 
     const siteCols = `s.name AS site_name, s.base_url, s.last_fetch_ok, s.last_fetched_at, s.last_success_at, s.last_fetch_error`;
-    const groupCols = `g.site_id, g.group_name, g.ratio, g.prev_ratio, g.ratio_changed_at, g.description, g.fetched_at, g.model_count`;
+    const groupCols = `g.site_id, g.group_name, g.ratio, g.svip_ratio, g.prev_ratio, g.ratio_changed_at, g.description, g.fetched_at, g.model_count`;
 
     let rows: Record<string, unknown>[];
 
@@ -53,26 +57,35 @@ async function handleGET(req: NextRequest) {
          FROM site_group_models m
          JOIN site_price_groups g ON g.site_id = m.site_id AND g.group_name = m.group_name
          JOIN sites s ON s.id = m.site_id
-         WHERE m.model_name = ?`,
+         WHERE ${MODEL_KEY} = ?`,
         [model]
       );
       // 7 天内这个模型的基础价变动：挂到当前基础价等于变动后价格的分组上
       const [priceChanges] = await pool.query<RowDataPacket[]>(
-        `SELECT site_id, old_price, new_price, price_billing, created_at
+        `SELECT site_id, model_name, old_price, new_price, price_billing, created_at
          FROM price_group_changes
-         WHERE change_type = 'model_price' AND model_name = ? AND created_at >= NOW() - INTERVAL 7 DAY
+         WHERE change_type = 'model_price' AND created_at >= NOW() - INTERVAL 7 DAY
          ORDER BY id DESC`,
-        [model]
+        []
       );
       rows = r.map((x) => {
         const ratio = x.ratio as number | null;
         const base = x.billing === 'request' ? x.request_price : x.input_price;
-        const pc = priceChanges.find((c) => c.site_id === x.site_id && c.new_price === base && c.price_billing === x.billing);
+        const pc = priceChanges.find(
+          (c) =>
+            c.site_id === x.site_id &&
+            c.new_price === base &&
+            c.price_billing === x.billing &&
+            normalizeModelKey(String(c.model_name ?? '')) === normalizeModelKey(String(x.model_name))
+        );
         return {
           ...x,
           price_input: mul(x.input_price, ratio),
           price_output: mul(x.output_price, ratio),
           price_request: mul(x.request_price, ratio),
+          price_input_svip: mul(x.input_price, x.svip_ratio),
+          price_output_svip: mul(x.output_price, x.svip_ratio),
+          price_request_svip: mul(x.request_price, x.svip_ratio),
           base_price_change: pc ? { old_price: pc.old_price, new_price: pc.new_price, at: pc.created_at } : null,
         };
       });
@@ -118,7 +131,12 @@ async function handleGET(req: NextRequest) {
       rows = groups.map((g) => {
         const k = `${g.site_id}\u0000${g.group_name}`;
         const names = inCat.get(k) ?? all.get(k) ?? [];
-        return { ...g, models: names.slice(0, MAX_MODEL_NAMES_PER_ROW), category_model_count: names.length };
+        return {
+          ...g,
+          models: names.slice(0, MAX_MODEL_NAMES_PER_ROW),
+          category_model_count: names.length,
+          model_total: all.get(k)?.length ?? 0,
+        };
       });
     }
 

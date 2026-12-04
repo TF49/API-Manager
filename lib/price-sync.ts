@@ -2,7 +2,7 @@ import type { PoolConnection, RowDataPacket } from 'mysql2/promise';
 import pool from '@/lib/db';
 import { UnsafeUrlError } from '@/lib/net/safe-fetch';
 import { fetchPriceGroups, PriceGroupsAuthError, type GroupModel, type PriceGroup } from '@/lib/price-groups';
-import { classifyGroup, classifyModel } from '@/lib/model-category';
+import { classifyGroup, classifyModel, normalizeModelKey } from '@/lib/model-category';
 import { siteCredentials } from '@/lib/site-login';
 
 /**
@@ -272,13 +272,15 @@ async function writeGroups(conn: PoolConnection, siteId: number, groups: PriceGr
   const newNames = new Set<string>();
   for (const grp of groups) {
     newNames.add(grp.name);
-    const cats = classifyGroup({
+    const old = existing.get(grp.name);
+    const autoCats = classifyGroup({
       models: (grp.models ?? []).map((m) => m.name),
       platform: grp.platform,
       name: grp.name,
       description: grp.description,
     }).join(',');
-    const old = existing.get(grp.name);
+    // 本次没有模型数据：沿用上次按模型判断的类别，避免退化成只按分组名猜
+    const cats = grp.models === null && old?.categories ? old.categories : autoCats;
     const effectiveCats = old?.category_override || cats;
 
     if (old && old.ratio !== grp.ratio) {
@@ -298,7 +300,7 @@ async function writeGroups(conn: PoolConnection, siteId: number, groups: PriceGr
          ratio = VALUES(ratio),
          svip_ratio = VALUES(svip_ratio),
          description = VALUES(description),
-         model_count = VALUES(model_count),
+         model_count = COALESCE(VALUES(model_count), model_count),
          platform = VALUES(platform),
          categories = VALUES(categories),
          fetched_at = NOW()`,
@@ -340,18 +342,22 @@ async function writeGroups(conn: PoolConnection, siteId: number, groups: PriceGr
     }
   }
 
-  // 模型整表替换：没有模型数据（null）的分组不写
-  await conn.query('DELETE FROM site_group_models WHERE site_id = ?', [siteId]);
+  // 模型按分组替换：只替换本次拿到模型数据的分组，没有模型数据（null）的分组保留旧模型，
+  // 避免一次不完整的抓取清空整个站点的模型；下架分组的模型一并清掉
+  const replaceGroups = [...groups.filter((grp) => grp.models !== null).map((grp) => grp.name), ...removed.map((r) => r.group_name)];
+  if (replaceGroups.length) {
+    await conn.query('DELETE FROM site_group_models WHERE site_id = ? AND group_name IN (?)', [siteId, replaceGroups]);
+  }
   const modelRows: unknown[][] = [];
   for (const grp of groups) {
     for (const m of grp.models ?? []) {
-      modelRows.push([siteId, grp.name, m.name, classifyModel(m.name), m.billing, m.input, m.output, m.request]);
+      modelRows.push([siteId, grp.name, m.name, normalizeModelKey(m.name), classifyModel(m.name), m.billing, m.input, m.output, m.request]);
     }
   }
   for (let i = 0; i < modelRows.length; i += INSERT_CHUNK) {
     await conn.query(
       `INSERT IGNORE INTO site_group_models
-         (site_id, group_name, model_name, category, billing, input_price, output_price, request_price)
+         (site_id, group_name, model_name, model_key, category, billing, input_price, output_price, request_price)
        VALUES ?`,
       [modelRows.slice(i, i + INSERT_CHUNK)]
     );

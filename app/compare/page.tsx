@@ -67,6 +67,12 @@ interface Row {
   price_input?: number | null;
   price_output?: number | null;
   price_request?: number | null;
+  svip_ratio?: number | null;
+  price_input_svip?: number | null;
+  price_output_svip?: number | null;
+  price_request_svip?: number | null;
+  /** 分组里全部模型数（category_model_count 是其中属于当前类别的） */
+  model_total?: number;
   /** 7 天内这个模型在该站的基础价变动 */
   base_price_change?: { old_price: number | null; new_price: number | null; at: string } | null;
 }
@@ -98,6 +104,24 @@ function BasePriceBadge({ change, billing }: { change: Row['base_price_change'];
   );
 }
 
+
+/** 站点提供了会员倍率且和普通倍率不同时，补充会员价，避免低估/高估用户实际能拿到的价格 */
+function SvipHint({ row }: { row: Row }) {
+  const s = row.svip_ratio;
+  if (s === null || s === undefined || s === row.ratio) return null;
+  const price =
+    row.billing === 'request'
+      ? `$${formatPrice(row.price_request_svip)}/次`
+      : `$${formatPrice(row.price_input_svip)} / $${formatPrice(row.price_output_svip)}`;
+  return (
+    <span
+      title="部分站点会给会员更低的倍率，这里按会员倍率计算的价格"
+      style={{ fontSize: 11, fontWeight: 600, color: '#7c3aed', whiteSpace: 'nowrap' }}
+    >
+      会员 ×{formatRatio(s)} · {price}
+    </span>
+  );
+}
 
 const POLL_MS = 30_000;
 const QUICK_MODELS = 10;
@@ -919,6 +943,7 @@ function CompareContent() {
                               )}
                               <td className="num">
                                 <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'flex-end', gap: 3 }}>
+                                  <SvipHint row={r} />
                                   <span style={{ fontFamily: mono, fontWeight: 600, fontSize: 12, padding: '1px 8px', borderRadius: 6, color: c.color, background: c.bg, border: `1px solid ${c.border}` }}>
                                     ×{formatRatio(r.ratio)}
                                   </span>
@@ -949,6 +974,14 @@ function CompareContent() {
                               </td>
                               <td style={{ minWidth: 220 }}>
                                 <ModelChips models={r.models ?? []} total={r.category_model_count ?? 0} />
+                                {(r.model_total ?? 0) > (r.category_model_count ?? 0) && (
+                                  <div
+                                    title="这个分组里还有其他类别的模型，分组倍率对本类别模型不一定是最优价"
+                                    style={{ marginTop: 4, fontSize: 11, color: 'var(--muted)' }}
+                                  >
+                                    本类别 {r.category_model_count} / 共 {r.model_total} 个模型
+                                  </div>
+                                )}
                               </td>
                             </>
                           )}

@@ -143,7 +143,8 @@ export function parsePricingResponse(json: unknown): GroupMap {
   }
 
   if (Array.isArray(json.data)) {
-    const byGroup = new Map<string, GroupModel[]>();
+    const byGroup = new Map<string, Map<string, GroupModel>>();
+    const hasPrice = (m: GroupModel) => m.input !== null || m.request !== null;
     for (const item of json.data) {
       if (!isRecord(item) || !Array.isArray(item.enable_groups)) continue;
       const model = parseNewApiModel(item);
@@ -153,12 +154,18 @@ export function parsePricingResponse(json: unknown): GroupMap {
         const name = cleanName(g);
         if (!name) continue;
         let list = byGroup.get(name);
-        if (!list) byGroup.set(name, (list = []));
-        if (list.length < MAX_MODELS_PER_GROUP) list.push(model);
+        if (!list) byGroup.set(name, (list = new Map()));
+        // 同名模型只保留一个：后面的有价格而前面的没有时替换
+        const prev = list.get(model.name);
+        if (prev) {
+          if (!hasPrice(prev) && hasPrice(model)) list.set(model.name, model);
+          continue;
+        }
+        if (list.size < MAX_MODELS_PER_GROUP) list.set(model.name, model);
       }
     }
     // 只给已知分组挂模型，避免模型里的杂项分组名凭空生成分组
-    for (const [name, e] of map) e.models = byGroup.get(name) ?? [];
+    for (const [name, e] of map) e.models = [...(byGroup.get(name)?.values() ?? [])];
   }
 
   return map;

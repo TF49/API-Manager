@@ -45,6 +45,16 @@ export function classifyModel(modelName: string): Category {
   return 'other';
 }
 
+/**
+ * 跨站比价用的模型键：转小写、去掉 "[官方]" 这类方括号前缀和 "provider/" 前缀、压缩空白。
+ * 日期后缀（如 -20250929）不合并，避免把不同版本当成同一个模型。
+ */
+export function normalizeModelKey(modelName: string): string {
+  const name = modelName.toLowerCase().replace(/^\[[^\]]*\]\s*/, '').trim();
+  const bare = name.includes('/') ? name.slice(name.lastIndexOf('/') + 1) : name;
+  return bare.replace(/\s+/g, '').slice(0, 200);
+}
+
 const PLATFORM_CATEGORY: Record<string, Category> = {
   anthropic: 'claude',
   claude: 'claude',

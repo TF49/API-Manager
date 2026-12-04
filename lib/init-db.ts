@@ -153,6 +153,10 @@ async function initDB() {
     ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4
   `);
 
+  // Normalized model name for cross-site comparison (lowercase, prefixes stripped); filled on next sync
+  await ensureColumn(conn, dbName, 'site_group_models', 'model_key', "VARCHAR(200) DEFAULT NULL COMMENT '归一化模型名(小写,去前缀),用于跨站比价' AFTER model_name");
+  await conn.query('CREATE INDEX idx_model_key ON site_group_models (model_key)').catch(() => {});
+
   // Ratio change log: every ratio change, new group and removed group
   await conn.query(`
     CREATE TABLE IF NOT EXISTS price_group_changes (
